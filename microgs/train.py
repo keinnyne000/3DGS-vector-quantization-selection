@@ -47,6 +47,10 @@ if __name__ == "__main__":
             print(f"iter {it:3d}  loss {loss.item():.2e}")
 
     final_imgs = [render.render(p, cam, H, W_img, bg).detach() for cam in cams]
+    
+    mse1 = ((final_imgs[0] - target[0]) ** 2).mean()
+    psnr = -10 * torch.log10(mse1)
+    print(f"Uncompressed baseline PSNR for image 1: {psnr.item():.2f} dB")
 
     #utils.export_results_single(initial_imgs[0], final_imgs[0], targets[0])
     utils.export_results(initial_imgs, final_imgs, targets)
