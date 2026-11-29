@@ -16,8 +16,8 @@ def quat_to_rotmat(quat):
     return R.reshape(-1, 3, 3)                        # (N, 3, 3)
 
 def covariance(log_scale, quat):
-    R = quat_to_rotmat(quat)                          # (N, 3, 3)
-    M = R * torch.exp(log_scale)[:, None, :]          # scale column j by s_j
+    R = quat_to_rotmat(quat)
+    M = R * torch.exp(log_scale)[:, None, :]
     return M @ M.mT
 
 def project(mu, sigma, cam_rot, cam_trans, focal_x, focal_y, cx, cy):

@@ -24,7 +24,7 @@ def log_finite_compare(p, cam, H, W_img, bg, target, eps=1e-6):
         p["mu"] += eps
     print(f"autograd:{p['mu'].grad[0].item():.6e}, finite diff:{((top-bot)/(2*eps)).item():.6e}")
 
-# CLAUDE-GENERATED:
+# CLAUDE-GENERATED (ALL BELOW THIS POINT)
 import os
 import numpy as np
 from PIL import Image, ImageDraw
