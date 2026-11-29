@@ -3,28 +3,39 @@ import render
 import gaussian
 import utils
 import camera
+import raytracer
+import random
 
 torch.set_default_dtype(torch.float64)
 
 if __name__ == "__main__":
+    N_iters = 400
     H, W_img = 64, 64
-    cam = camera.default_camera(H, W_img)
-    bg=torch.zeros(3)
+    bg=torch.ones(3)
+    N_cams = 32
 
-    target_p = gaussian.make_random(N=3)
+    ring = camera.camera_ring(H=H, W_img=W_img, N=N_cams)
+    cams = [{**ring, "cam_rot": R, "cam_trans": t}
+            for R, t in zip(ring["cam_rot"], ring["cam_trans"])]
 
-    # no_grad turns off recording for those methods (not used in autograd)
-    with torch.no_grad():
-        target = render.render(target_p, cam, H, W_img, bg)
-    
-    # Starting gaussian, randomly initialized:
-    p = gaussian.make_random(N=3);
+    targets = [raytracer.spheres(c) for c in cams]
 
-    initial_img = render.render(p, cam, H, W_img, bg).detach()
+    # Starting gaussians, randomly initialized:
+    p = gaussian.make_random(N=100);
+
+    initial_imgs = [render.render(p, cam, H, W_img, bg).detach() for cam in cams]
 
     # fit the Gaussian with ADAM:
     opt = torch.optim.Adam(p.values(), lr=0.05)
-    for it in range(400):
+    order = []
+    for it in range(N_iters):
+        if not order:
+            order = list(range(N_cams))
+            random.shuffle(order)
+        i = order.pop()
+        cam = cams[i]
+        target = targets[i]
+
         # Reset the grads so that previous addition doesnt stack
         opt.zero_grad()
 
@@ -32,10 +43,10 @@ if __name__ == "__main__":
         loss.backward()
         opt.step()
 
-        if it % 100 == 0 or it == 399:
+        if it % 100 == 0 or it == (N_iters-1):
             print(f"iter {it:3d}  loss {loss.item():.2e}")
 
-    final_img = render.render(p, cam, H, W_img, bg).detach()
+    final_imgs = [render.render(p, cam, H, W_img, bg).detach() for cam in cams]
 
-    utils.export_results(initial_img, final_img, target)
-
+    #utils.export_results_single(initial_imgs[0], final_imgs[0], targets[0])
+    utils.export_results(initial_imgs, final_imgs, targets)
