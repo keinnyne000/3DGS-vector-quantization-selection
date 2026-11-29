@@ -1,2 +1,3 @@
 *.png
+*.ppm
 __pycache__

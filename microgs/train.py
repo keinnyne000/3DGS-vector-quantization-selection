@@ -11,18 +11,14 @@ if __name__ == "__main__":
     cam = camera.default_camera(H, W_img)
     bg=torch.zeros(3)
 
-    target_p = gaussian.make_params(mu=[0.4, -0.2, 0.0], log_scale=[-0.7, -2.0, -2.0],
-                           quat=[0.92, 0.0, 0.0, 0.38], opacity_logit=2.0,
-                           rgb_logit=[2.0, 0.3, -2.0])
+    target_p = gaussian.make_random(N=3)
 
     # no_grad turns off recording for those methods (not used in autograd)
     with torch.no_grad():
         target = render.render(target_p, cam, H, W_img, bg)
     
     # Starting gaussian, randomly initialized:
-    p = gaussian.make_params(mu=[-0.3, 0.3, 0.0], log_scale=[-1.5, -1.5, -1.5],
-                quat=[1.0, 0.0, 0.0, 0.0], opacity_logit=0.0,
-                rgb_logit=[0.0, 0.0, 0.0])
+    p = gaussian.make_random(N=3);
 
     initial_img = render.render(p, cam, H, W_img, bg).detach()
 
