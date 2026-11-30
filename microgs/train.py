@@ -54,7 +54,7 @@ if __name__ == "__main__":
 
     final_imgs = [render.render(p, cam, H, W_img, bg).detach() for cam in cams]
     
-    mse1 = ((final_imgs[0] - target[0]) ** 2).mean()
+    mse1 = ((final_imgs[0] - targets[0]) ** 2).mean()
     psnr = -10 * torch.log10(mse1)
     print(f"Uncompressed baseline PSNR for image 1: {psnr.item():.2f} dB")
 
