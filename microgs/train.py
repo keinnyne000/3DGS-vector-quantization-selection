@@ -18,10 +18,16 @@ if __name__ == "__main__":
     cams = [{**ring, "cam_rot": R, "cam_trans": t}
             for R, t in zip(ring["cam_rot"], ring["cam_trans"])]
 
+    # (a) SET TARGETS AS SPHERES
     targets = [raytracer.spheres(c) for c in cams]
 
+    # (b) SET TARGETS AS GAUSSIANS (comment these in/out to set targets as gaussians)
+    #p_targets = gaussian.make_random(N=5)
+    #with torch.no_grad():
+    #   targets = [render.render(p_targets, cam, H, W_img, bg) for cam in cams]
+
     # Starting gaussians, randomly initialized:
-    p = gaussian.make_random(N=100);
+    p = gaussian.make_random(N=5);
 
     initial_imgs = [render.render(p, cam, H, W_img, bg).detach() for cam in cams]
 
