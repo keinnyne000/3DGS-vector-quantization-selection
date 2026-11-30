@@ -27,7 +27,7 @@ if __name__ == "__main__":
     #   targets = [render.render(p_targets, cam, H, W_img, bg) for cam in cams]
 
     # Starting gaussians, randomly initialized:
-    p = gaussian.make_random(N=5);
+    p = gaussian.make_random(N=3);
 
     initial_imgs = [render.render(p, cam, H, W_img, bg).detach() for cam in cams]
 
