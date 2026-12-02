@@ -8,7 +8,8 @@ import random
 
 torch.set_default_dtype(torch.float64)
 
-if __name__ == "__main__":
+def train():
+    torch.manual_seed(42)
     N_iters = 400
     H, W_img = 64, 64
     bg=torch.ones(3)
@@ -22,9 +23,9 @@ if __name__ == "__main__":
     targets = [raytracer.spheres(c) for c in cams]
 
     # (b) SET TARGETS AS GAUSSIANS (comment these in/out to set targets as gaussians)
-    #p_targets = gaussian.make_random(N=5)
-    #with torch.no_grad():
-    #   targets = [render.render(p_targets, cam, H, W_img, bg) for cam in cams]
+    with torch.no_grad():
+       p_targets = gaussian.make_random(N=5)
+       targets = [render.render(p_targets, cam, H, W_img, bg) for cam in cams]
 
     # Starting gaussians, randomly initialized:
     p = gaussian.make_random(N=3);
@@ -60,3 +61,6 @@ if __name__ == "__main__":
 
     #utils.export_results_single(initial_imgs[0], final_imgs[0], targets[0])
     utils.export_results(initial_imgs, final_imgs, targets)
+
+if __name__ == "__main__":
+    train()
