@@ -10,8 +10,8 @@ Usage:
     image = raytracer.spheres(cam)              # (H, W, 3), float in [0, 1]
 
     # Random scene: generate ONCE, then reuse for every camera
-    scene = raytracer.make_random_spheres(N=8, seed=0)
-    image = raytracer.spheres(cam, scene=scene)
+    scene, bg = raytracer.make_random_spheres(N=8, seed=0, floor=True, random_bg=True)
+    image = raytracer.spheres(cam, scene=scene, bg=bg)
 """
 import torch
 
@@ -44,18 +44,43 @@ PALETTE = torch.tensor([
 
 
 def make_random_spheres(N=3, seed=0, mean_radius=0.5, radius_std=0.15,
-                        pos_std=0.7, min_radius=0.05):
+                        pos_std=0.7, min_radius=0.05, floor=False, floor_y=None,
+                        floor_radius=1000.0, random_bg=False):
     """Random scene in the same [(center, radius, color), ...] format as SPHERES.
 
+    Returns (scene, bg): bg is an RGB tensor to pass as spheres(..., bg=bg).
+
     Centers ~ N(0, pos_std^2 I); radii ~ N(mean_radius, radius_std^2) clamped
-    at min_radius; colors drawn uniformly from PALETTE. Spheres may overlap.
-    Uses a local generator so it never touches the global torch RNG.
+    at min_radius. Spheres may overlap. Uses a local generator so it never
+    touches the global torch RNG.
+
+    floor=True appends one huge sphere (radius floor_radius) whose top sits at
+    y = floor_y (+y is world up), acting as a ground plane. floor_y defaults to
+    the lowest sphere bottom, so every sphere rests on or above the ground.
+
+    Colors: the background (if random_bg, else white) is drawn from PALETTE
+    first and removed, then the floor color (if floor) is drawn and removed,
+    then each sphere draws from what is left. So the background, floor and
+    spheres never share a color (spheres may share with each other). Positions
+    and radii are drawn before any color, so they don't depend on the flags.
     """
     g = torch.Generator().manual_seed(seed)
     centers = torch.randn(N, 3, generator=g) * pos_std
     radii = (mean_radius + radius_std * torch.randn(N, generator=g)).clamp(min=min_radius)
-    colors = PALETTE[torch.randint(len(PALETTE), (N,), generator=g)]
-    return [(c, float(r), col) for c, r, col in zip(centers, radii, colors)]
+
+    remaining = list(range(len(PALETTE)))
+    def take():
+        return remaining.pop(torch.randint(len(remaining), (1,), generator=g).item())
+
+    bg = PALETTE[take()].clone() if random_bg else torch.ones(3, dtype=PALETTE.dtype)
+    floor_color = PALETTE[take()] if floor else None
+    colors = PALETTE[remaining][torch.randint(len(remaining), (N,), generator=g)]
+
+    scene = [(c, float(r), col) for c, r, col in zip(centers, radii, colors)]
+    if floor:
+        top = float(floor_y) if floor_y is not None else float((centers[:, 1] - radii).min())
+        scene.append((torch.tensor([0.0, top - floor_radius, 0.0]), float(floor_radius), floor_color))
+    return scene, bg
 
 
 LIGHT_DIR = (0.5, 1.0, 0.3)   # direction TOWARD the light (normalized internally)
@@ -131,7 +156,7 @@ def spheres(cam, H=None, W=None, scene=SPHERES, bg=(1.0, 1.0, 1.0),
 
     o, d = generate_rays(cam, H, W)
     s, idx = intersect_spheres(o, d, scene)
-    img = torch.tensor(bg, dtype=dtype, device=dev).expand(*idx.shape, 3).clone()
+    img = torch.as_tensor(bg, dtype=dtype, device=dev).expand(*idx.shape, 3).clone()
 
     for i, (c, rad, color) in enumerate(scene):
         mask = idx == i

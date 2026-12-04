@@ -17,29 +17,39 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
           sphere_radius=0.5, sphere_radius_std=0.15, sphere_pos_std=0.7,
           newton_damping=1e-4, newton_max_ls=20, loss_mode="stochastic",
           lbfgs_lr=1.0, lbfgs_max_iter=20, lbfgs_history=100,
-          lbfgs_line_search="strong_wolfe"):
+          lbfgs_line_search="strong_wolfe", floor=False, floor_y=None,
+          random_bg=False):
     # beta1: momentum (v <- v * b1 + (1-b1) * g); b1=0 is no momentum
     # beta2: RMS prop scaling
     torch.manual_seed(seed)
     random.seed(seed)
-    bg=torch.ones(3)
-
     ring = camera.camera_ring(H=H, W_img=W_img, N=N_cams)
     cams = [{**ring, "cam_rot": R, "cam_trans": t}
             for R, t in zip(ring["cam_rot"], ring["cam_trans"])]
 
     if target == "spheres":
         # Build the scene once so every view sees the same spheres
-        scene = raytracer.make_random_spheres(
+        # bg, floor and sphere colors are drawn without overlap (see make_random_spheres)
+        scene, bg = raytracer.make_random_spheres(
             N=N_spheres, seed=seed if sphere_seed is None else sphere_seed,
-            mean_radius=sphere_radius, radius_std=sphere_radius_std, pos_std=sphere_pos_std)
-        targets = [raytracer.spheres(c, scene=scene) for c in cams]
+            mean_radius=sphere_radius, radius_std=sphere_radius_std, pos_std=sphere_pos_std,
+            floor=floor, floor_y=floor_y, random_bg=random_bg)
+        bg = bg.to(torch.get_default_dtype())
+        targets = [raytracer.spheres(c, scene=scene, bg=bg) for c in cams]
     elif target == "gaussians":
+        bg = torch.ones(3)
+        if random_bg:
+            # Local generator so the global RNG (and thus the Gaussian init) is untouched
+            g = torch.Generator().manual_seed(seed)
+            k = torch.randint(len(raytracer.PALETTE), (1,), generator=g).item()
+            bg = raytracer.PALETTE[k].clone().to(torch.get_default_dtype())
         with torch.no_grad():
             p_targets = gaussian.make_random(N=N_target_gauss)
             targets = [render.render(p_targets, cam, H, W_img, bg) for cam in cams]
     else:
         raise ValueError(f"unknown target: {target!r}")
+    if random_bg:
+        print(f"background color: {bg.tolist()}")
 
     # Starting gaussians, randomly initialized:
     p = gaussian.make_random(N=N_gauss)
@@ -157,6 +167,12 @@ def parse_args(argv=None):
                    help="L-BFGS line search")
     p.add_argument("--loss-mode", dest="loss_mode", choices=["stochastic", "full"], default="stochastic",
                    help="stochastic: one random view per iter; full: mean loss over all views per iter")
+    p.add_argument("--floor", action="store_true",
+                   help="add a large ground sphere under the scene (--target spheres)")
+    p.add_argument("--floor-y", dest="floor_y", type=float, default=None,
+                   help="height of the floor's top surface (defaults to lowest sphere bottom)")
+    p.add_argument("--random-bg", dest="random_bg", action="store_true",
+                   help="random background color from the sphere palette (default white)")
     return p.parse_args(argv)
 
 if __name__ == "__main__":
