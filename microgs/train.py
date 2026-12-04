@@ -11,7 +11,9 @@ torch.set_default_dtype(torch.float64)
 
 def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
           lr=0.05, H=64, W_img=64, N_gauss=3, N_target_gauss=5,
-          target="gaussians", log_every=100, optimization_method="ADAM", rms_weight_decay=0, rms_momentum=0):
+          target="gaussians", log_every=100, optimization_method="ADAM",
+          rms_weight_decay=0, rms_momentum=0, N_spheres=3, sphere_seed=None,
+          sphere_radius=0.5, sphere_radius_std=0.15, sphere_pos_std=0.7):
     # beta1: momentum (v <- v * b1 + (1-b1) * g); b1=0 is no momentum
     # beta2: RMS prop scaling
     torch.manual_seed(seed)
@@ -23,7 +25,11 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
             for R, t in zip(ring["cam_rot"], ring["cam_trans"])]
 
     if target == "spheres":
-        targets = [raytracer.spheres(c) for c in cams]
+        # Build the scene once so every view sees the same spheres
+        scene = raytracer.make_random_spheres(
+            N=N_spheres, seed=seed if sphere_seed is None else sphere_seed,
+            mean_radius=sphere_radius, radius_std=sphere_radius_std, pos_std=sphere_pos_std)
+        targets = [raytracer.spheres(c, scene=scene) for c in cams]
     elif target == "gaussians":
         with torch.no_grad():
             p_targets = gaussian.make_random(N=N_target_gauss)
@@ -104,6 +110,14 @@ def parse_args(argv=None):
     p.add_argument("--target-gaussians", dest="N_target_gauss", type=int, default=5,
                    help="number of Gaussians in the target scene (--target gaussians)")
     p.add_argument("--target", choices=["gaussians", "spheres"], default="gaussians", help="target scene type")
+    p.add_argument("--spheres", dest="N_spheres", type=int, default=3,
+                   help="number of spheres in the target scene (--target spheres)")
+    p.add_argument("--sphere-seed", type=int, default=None,
+                   help="RNG seed for the sphere scene (defaults to --seed)")
+    p.add_argument("--sphere-radius", type=float, default=0.5, help="mean sphere radius")
+    p.add_argument("--sphere-radius-std", type=float, default=0.15, help="std dev of sphere radius")
+    p.add_argument("--sphere-pos-std", type=float, default=0.7,
+                   help="std dev of sphere centers around the origin")
     p.add_argument("--log-every", type=int, default=100, help="print loss every N iters")
     p.add_argument("--optimization_method", type=str, default="ADAM", help="Which method to use (ADAM, RMSProp accepted)")
     p.add_argument("--rms_weight_decay", type=float, default=0, help="L2 penalty weight decay for RMSProp")

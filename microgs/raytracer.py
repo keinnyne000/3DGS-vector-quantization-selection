@@ -8,6 +8,10 @@ Usage:
     import camera, raytracer
     cam   = camera.default_camera(H, W)
     image = raytracer.spheres(cam)              # (H, W, 3), float in [0, 1]
+
+    # Random scene: generate ONCE, then reuse for every camera
+    scene = raytracer.make_random_spheres(N=8, seed=0)
+    image = raytracer.spheres(cam, scene=scene)
 """
 import torch
 
@@ -21,6 +25,39 @@ SPHERES = [
     (torch.tensor([ 1.3, -0.3, 0.6]), 0.5, torch.tensor([0.20, 0.45, 0.95])),  # blue
     (torch.tensor([-1.1, 0.2, -0.7]), 0.6, torch.tensor([0.25, 0.80, 0.30])),  # green
 ]
+
+# 12-step color wheel: primaries, secondaries, and the tertiaries between them
+PALETTE = torch.tensor([
+    [0.9, 0.1, 0.1],  # red
+    [0.9, 0.5, 0.1],  # orange
+    [0.9, 0.9, 0.1],  # yellow
+    [0.5, 0.9, 0.1],  # chartreuse
+    [0.1, 0.9, 0.1],  # green
+    [0.1, 0.9, 0.5],  # spring green
+    [0.1, 0.9, 0.9],  # cyan
+    [0.1, 0.5, 0.9],  # azure
+    [0.1, 0.1, 0.9],  # blue
+    [0.5, 0.1, 0.9],  # violet
+    [0.9, 0.1, 0.9],  # magenta
+    [0.9, 0.1, 0.5],  # rose
+])
+
+
+def make_random_spheres(N=3, seed=0, mean_radius=0.5, radius_std=0.15,
+                        pos_std=0.7, min_radius=0.05):
+    """Random scene in the same [(center, radius, color), ...] format as SPHERES.
+
+    Centers ~ N(0, pos_std^2 I); radii ~ N(mean_radius, radius_std^2) clamped
+    at min_radius; colors drawn uniformly from PALETTE. Spheres may overlap.
+    Uses a local generator so it never touches the global torch RNG.
+    """
+    g = torch.Generator().manual_seed(seed)
+    centers = torch.randn(N, 3, generator=g) * pos_std
+    radii = (mean_radius + radius_std * torch.randn(N, generator=g)).clamp(min=min_radius)
+    colors = PALETTE[torch.randint(len(PALETTE), (N,), generator=g)]
+    return [(c, float(r), col) for c, r, col in zip(centers, radii, colors)]
+
+
 LIGHT_DIR = (0.5, 1.0, 0.3)   # direction TOWARD the light (normalized internally)
 AMBIENT = 0.15
 
