@@ -11,7 +11,7 @@ torch.set_default_dtype(torch.float64)
 
 def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
           lr=0.05, H=64, W_img=64, N_gauss=3, N_target_gauss=5,
-          target="gaussians", log_every=100):
+          target="gaussians", log_every=100, optimization_method="ADAM", rms_weight_decay=0, rms_momentum=0):
     # beta1: momentum (v <- v * b1 + (1-b1) * g); b1=0 is no momentum
     # beta2: RMS prop scaling
     torch.manual_seed(seed)
@@ -36,26 +36,48 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
 
     initial_imgs = [render.render(p, cam, H, W_img, bg).detach() for cam in cams]
 
-    # fit the Gaussian with ADAM:
-    opt = torch.optim.Adam(p.values(), lr=lr, betas=(beta1, beta2))
-    order = []
-    for it in range(N_iters):
-        if not order:
-            order = list(range(N_cams))
-            random.shuffle(order)
-        i = order.pop()
-        cam = cams[i]
-        target = targets[i]
+    if (optimization_method == "ADAM"):
+        # fit the Gaussian with ADAM:
+        opt = torch.optim.Adam(p.values(), lr=lr, betas=(beta1, beta2))
+        order = []
+        for it in range(N_iters):
+            if not order:
+                order = list(range(N_cams))
+                random.shuffle(order)
+            i = order.pop()
+            cam = cams[i]
+            target = targets[i]
 
-        # Reset the grads so that previous addition doesnt stack
-        opt.zero_grad()
+            # Reset the grads so that previous addition doesnt stack
+            opt.zero_grad()
 
-        loss = ((render.render(p, cam, H, W_img, bg) - target) ** 2).mean()
-        loss.backward()
-        opt.step()
+            loss = ((render.render(p, cam, H, W_img, bg) - target) ** 2).mean()
+            loss.backward()
+            opt.step()
 
-        if it % log_every == 0 or it == (N_iters-1):
-            print(f"iter {it:3d}  loss {loss.item():.2e}")
+            if it % log_every == 0 or it == (N_iters-1):
+                print(f"iter {it:3d}  loss {loss.item():.2e}")
+    elif (optimization_method == "RMSProp"):
+        # Fit Gaussians with RMSProp
+        # Adapted from Ryan's solution for Adam
+        opt = torch.optim.RMSprop(p.values(), lr=lr, weight_decay=rms_weight_decay, momentum=rms_momentum);
+        order = []
+        for it in range(N_iters):
+            if not order:
+                order = list(range(N_cams))
+                random.shuffle(order)
+            i = order.pop();
+            cam = cams[i]
+            target = targets[i];
+
+            opt.zero_grad()
+
+            loss = ((render.render(p, cam, H, W_img, bg) - target) ** 2).mean()
+            loss.backward()
+            opt.step()
+
+            if it % log_every == 0 or it == (N_iters-1):
+                print(f"iter {it:3d} loss {loss.item():.2e}")
 
     final_imgs = [render.render(p, cam, H, W_img, bg).detach() for cam in cams]
     
@@ -83,6 +105,9 @@ def parse_args(argv=None):
                    help="number of Gaussians in the target scene (--target gaussians)")
     p.add_argument("--target", choices=["gaussians", "spheres"], default="gaussians", help="target scene type")
     p.add_argument("--log-every", type=int, default=100, help="print loss every N iters")
+    p.add_argument("--optimization_method", type=str, default="ADAM", help="Which method to use (ADAM, RMSProp accepted)")
+    p.add_argument("--rms_weight_decay", type=float, default=0, help="L2 penalty weight decay for RMSProp")
+    p.add_argument("--rms_momentum", type=float, default=0, help="Momentum/memory for RMSProp")
     return p.parse_args(argv)
 
 if __name__ == "__main__":
