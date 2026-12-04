@@ -54,18 +54,24 @@ def _psnr(mse):
     return float("inf") if mse <= 0 else 10.0 * np.log10(1.0 / mse)
 
 
-def export_results(initial_imgs, final_imgs, targets, out_dir="results",
+def export_results(result, out_dir="results",
                    scale=4, cams_per_row=8, gap=4, gif_ms=120):
     """
     Save a visual + numeric summary of the optimisation.
+
+    `result` is the dict returned by train.train(); uses its initial_imgs,
+    final_imgs, targets, losses and full_losses entries.
 
     Writes to `out_dir`:
       comparison.png  grid of views; each block has rows initial / final / target
       turntable.gif   animation over the cameras, initial | final | target side by side
       metrics.txt     per-camera MSE and PSNR before and after fitting
+      losses.txt      optimizer loss per step, then full-view losses if recorded
 
     Images may be torch tensors or arrays, shaped (H, W, 3) or (3, H, W), values in [0, 1].
     """
+    initial_imgs, final_imgs, targets = \
+        result["initial_imgs"], result["final_imgs"], result["targets"]
     assert len(initial_imgs) == len(final_imgs) == len(targets), \
         "initial_imgs, final_imgs and targets must have the same length"
     n = len(targets)
@@ -131,7 +137,18 @@ def export_results(initial_imgs, final_imgs, targets, out_dir="results",
     with open(metrics_path, "w") as f:
         f.write("\n".join(lines) + "\n")
 
+    # ---- loss history ------------------------------------------------------
+    losses_path = os.path.join(out_dir, "losses.txt")
+    with open(losses_path, "w") as f:
+        f.write("# step loss (optimizer loss, step = iteration index)\n")
+        f.writelines(f"{i} {l:.6e}\n" for i, l in enumerate(result["losses"]))
+        if result.get("full_losses"):
+            f.write("\n# step full_loss (mean over all views, after `step` optimizer steps)\n")
+            f.writelines(f"{k} {v:.6e}\n" for k, v in sorted(result["full_losses"].items()))
+
+    print(f"Uncompressed baseline PSNR for image 1: {_psnr(mse_f_all[0]):.2f} dB")
     print(summary)
-    print(f"saved {grid_path}, {gif_path}, {metrics_path}")
+    print(f"saved {grid_path}, {gif_path}, {metrics_path}, {losses_path}")
     return {"comparison": grid_path, "gif": gif_path, "metrics": metrics_path,
+            "losses": losses_path,
             "mse_initial": mse_i_all, "mse_final": mse_f_all}

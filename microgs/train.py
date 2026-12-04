@@ -18,7 +18,12 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
           newton_damping=1e-4, newton_max_ls=20, loss_mode="stochastic",
           lbfgs_lr=1.0, lbfgs_max_iter=20, lbfgs_history=100,
           lbfgs_line_search="strong_wolfe", floor=False, floor_y=None,
-          random_bg=False):
+          random_bg=False, snapshot_steps=(), snapshot_cams=None,
+          eval_full_every=None):
+    # Returns a dict with the loss history, targets and renders (see end of function).
+    # Step k = parameters after k optimizer steps: 0 is the init, N_iters the final fit.
+    # snapshot_steps: steps in [0, N_iters] at which to render snapshot_cams (None = all)
+    # eval_full_every: if set, record the mean loss over all views every k steps (+ last)
     # beta1: momentum (v <- v * b1 + (1-b1) * g); b1=0 is no momentum
     # beta2: RMS prop scaling
     torch.manual_seed(seed)
@@ -54,10 +59,32 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
     # Starting gaussians, randomly initialized:
     p = gaussian.make_random(N=N_gauss)
 
-    initial_imgs = [render.render(p, cam, H, W_img, bg).detach() for cam in cams]
+    snapshot_steps = sorted(set(snapshot_steps))
+    bad = [s for s in snapshot_steps if not 0 <= s <= N_iters]
+    if bad:
+        raise ValueError(f"snapshot_steps outside [0, {N_iters}]: {bad}")
+    snapshot_cams = list(range(N_cams)) if snapshot_cams is None else list(snapshot_cams)
 
     def view_loss(i):
         return ((render.render(p, cams[i], H, W_img, bg) - targets[i]) ** 2).mean()
+
+    def render_views(idxs):
+        with torch.no_grad():
+            return [render.render(p, cams[i], H, W_img, bg).detach() for i in idxs]
+
+    def full_loss():
+        with torch.no_grad():
+            return (sum(view_loss(i) for i in range(N_cams)) / N_cams).item()
+
+    losses, full_losses, snapshots = [], {}, {}
+    def record(step):
+        if step in snapshot_steps:
+            snapshots[step] = render_views(snapshot_cams)
+        if eval_full_every and (step % eval_full_every == 0 or step == N_iters):
+            full_losses[step] = full_loss()
+
+    initial_imgs = render_views(range(N_cams))
+    record(0)
 
     # stochastic: one view per iter, drawn from a reshuffled order each epoch.
     # full: every iter uses the mean loss over all views (deterministic objective).
@@ -111,6 +138,9 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
             loss.backward()
             opt.step()
 
+        losses.append(loss.item())
+        record(it + 1)
+
         if it % log_every == 0 or it == (N_iters-1):
             msg = f"iter {it:3d}  loss {loss.item():.2e}"
             if optimization_method == "Newton":
@@ -121,14 +151,19 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
                 msg += f"  func_evals {s['func_evals']}  n_iter {s['n_iter']}"
             print(msg)
 
-    final_imgs = [render.render(p, cam, H, W_img, bg).detach() for cam in cams]
-    
-    mse1 = ((final_imgs[0] - targets[0]) ** 2).mean()
-    psnr = -10 * torch.log10(mse1)
-    print(f"Uncompressed baseline PSNR for image 1: {psnr.item():.2f} dB")
+    final_imgs = render_views(range(N_cams))
 
-    #utils.export_results_single(initial_imgs[0], final_imgs[0], targets[0])
-    utils.export_results(initial_imgs, final_imgs, targets)
+    return {
+        "losses": losses,              # optimizer loss per step (len N_iters)
+        "full_losses": full_losses,    # {step: mean loss over all views}
+        "targets": targets,
+        "initial_imgs": initial_imgs,  # all cams, step 0
+        "final_imgs": final_imgs,      # all cams, step N_iters
+        "snapshots": snapshots,        # {step: [img per snapshot cam]}
+        "snapshot_cams": snapshot_cams,
+        "params": {k: v.detach() for k, v in p.items()},
+        "bg": bg,
+    }
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="Fit 3D Gaussians to multi-view targets.",
@@ -173,7 +208,9 @@ def parse_args(argv=None):
                    help="height of the floor's top surface (defaults to lowest sphere bottom)")
     p.add_argument("--random-bg", dest="random_bg", action="store_true",
                    help="random background color from the sphere palette (default white)")
+    p.add_argument("--eval-full-every", dest="eval_full_every", type=int, default=None,
+                   help="record the mean loss over all views every N iters (saved to losses.txt)")
     return p.parse_args(argv)
 
 if __name__ == "__main__":
-    train(**vars(parse_args()))
+    utils.export_results(train(**vars(parse_args())))
