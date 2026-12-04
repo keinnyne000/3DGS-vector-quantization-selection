@@ -15,7 +15,7 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
           target="gaussians", log_every=100, optimization_method="ADAM",
           rms_weight_decay=0, rms_momentum=0, N_spheres=3, sphere_seed=None,
           sphere_radius=0.5, sphere_radius_std=0.15, sphere_pos_std=0.7,
-          newton_damping=1e-4, newton_max_ls=20):
+          newton_damping=1e-4, newton_max_ls=20, loss_mode="stochastic"):
     # beta1: momentum (v <- v * b1 + (1-b1) * g); b1=0 is no momentum
     # beta2: RMS prop scaling
     torch.manual_seed(seed)
@@ -44,71 +44,51 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
 
     initial_imgs = [render.render(p, cam, H, W_img, bg).detach() for cam in cams]
 
-    if (optimization_method == "ADAM"):
-        # fit the Gaussian with ADAM:
+    def view_loss(i):
+        return ((render.render(p, cams[i], H, W_img, bg) - targets[i]) ** 2).mean()
+
+    # stochastic: one view per iter, drawn from a reshuffled order each epoch.
+    # full: every iter uses the mean loss over all views (deterministic objective).
+    order = []
+    def next_views():
+        if loss_mode == "full":
+            return range(N_cams)
+        if not order:
+            order.extend(range(N_cams))
+            random.shuffle(order)
+        return [order.pop()]
+
+    def make_closure(views):
+        return lambda: sum(view_loss(i) for i in views) / len(views)
+
+    if optimization_method == "ADAM":
         opt = torch.optim.Adam(p.values(), lr=lr, betas=(beta1, beta2))
-        order = []
-        for it in range(N_iters):
-            if not order:
-                order = list(range(N_cams))
-                random.shuffle(order)
-            i = order.pop()
-            cam = cams[i]
-            target = targets[i]
-
-            # Reset the grads so that previous addition doesnt stack
-            opt.zero_grad()
-
-            loss = ((render.render(p, cam, H, W_img, bg) - target) ** 2).mean()
-            loss.backward()
-            opt.step()
-
-            if it % log_every == 0 or it == (N_iters-1):
-                print(f"iter {it:3d}  loss {loss.item():.2e}")
-    elif (optimization_method == "RMSProp"):
-        # Fit Gaussians with RMSProp
-        # Adapted from Ryan's solution for Adam
-        opt = torch.optim.RMSprop(p.values(), lr=lr, weight_decay=rms_weight_decay, momentum=rms_momentum);
-        order = []
-        for it in range(N_iters):
-            if not order:
-                order = list(range(N_cams))
-                random.shuffle(order)
-            i = order.pop();
-            cam = cams[i]
-            target = targets[i];
-
-            opt.zero_grad()
-
-            loss = ((render.render(p, cam, H, W_img, bg) - target) ** 2).mean()
-            loss.backward()
-            opt.step()
-
-            if it % log_every == 0 or it == (N_iters-1):
-                print(f"iter {it:3d} loss {loss.item():.2e}")
-    elif (optimization_method == "Newton"):
-        # Fit Gaussians with damped Newton's method (exact Hessian + line search)
+    elif optimization_method == "RMSProp":
+        opt = torch.optim.RMSprop(p.values(), lr=lr, weight_decay=rms_weight_decay, momentum=rms_momentum)
+    elif optimization_method == "Newton":
+        # Damped Newton's method (exact Hessian + Armijo line search)
         opt = newtons.Newton(p.values(), damping=newton_damping, max_ls=newton_max_ls)
-        order = []
-        for it in range(N_iters):
-            if not order:
-                order = list(range(N_cams))
-                random.shuffle(order)
-            i = order.pop()
-            cam = cams[i]
-            target = targets[i]
-
-            def closure():
-                return ((render.render(p, cam, H, W_img, bg) - target) ** 2).mean()
-
-            loss = opt.step(closure)
-
-            if it % log_every == 0 or it == (N_iters-1):
-                s = opt.state["last"]
-                print(f"iter {it:3d} loss {loss.item():.2e}  "
-                      f"damping {s['damping']:.1e}  step {s['step']:.3g}")
     else:
         raise ValueError(f"unknown optimization_method: {optimization_method!r}")
+
+    for it in range(N_iters):
+        closure = make_closure(next_views())
+
+        if optimization_method == "Newton":
+            # Newton's closure must not call backward()/zero_grad()
+            loss = opt.step(closure)
+        else:
+            opt.zero_grad()
+            loss = closure()
+            loss.backward()
+            opt.step()
+
+        if it % log_every == 0 or it == (N_iters-1):
+            msg = f"iter {it:3d}  loss {loss.item():.2e}"
+            if optimization_method == "Newton":
+                s = opt.state["last"]
+                msg += f"  damping {s['damping']:.1e}  step {s['step']:.3g}"
+            print(msg)
 
     final_imgs = [render.render(p, cam, H, W_img, bg).detach() for cam in cams]
     
@@ -149,6 +129,8 @@ def parse_args(argv=None):
     p.add_argument("--rms_momentum", type=float, default=0, help="Momentum/memory for RMSProp")
     p.add_argument("--newton_damping", type=float, default=1e-4, help="Initial Hessian damping (lambda) for Newton")
     p.add_argument("--newton_max_ls", type=int, default=20, help="Max backtracking line-search steps for Newton")
+    p.add_argument("--loss-mode", dest="loss_mode", choices=["stochastic", "full"], default="stochastic",
+                   help="stochastic: one random view per iter; full: mean loss over all views per iter")
     return p.parse_args(argv)
 
 if __name__ == "__main__":
