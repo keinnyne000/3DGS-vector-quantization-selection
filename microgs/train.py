@@ -7,6 +7,7 @@ import raytracer
 import random
 import argparse
 import newtons
+import time
 
 torch.set_default_dtype(torch.float64)
 
@@ -101,6 +102,8 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
     def make_closure(views):
         return lambda: sum(view_loss(i) for i in views) / len(views)
 
+    # run_time: optimizer setup + steps, excluding record()/logging overhead
+    t_start, eval_time = time.perf_counter(), 0.0
     if optimization_method == "ADAM":
         opt = torch.optim.Adam(p.values(), lr=lr, betas=(beta1, beta2))
     elif optimization_method == "RMSProp":
@@ -152,6 +155,7 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
                 opt.step()
 
         losses.append(loss.item())
+        t_eval = time.perf_counter()
         record(it + 1)
 
         if it % log_every == 0 or it == (N_iters-1):
@@ -166,6 +170,10 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
                 s = opt.state[opt._params[0]]
                 msg += f"  func_evals {s['func_evals']}  n_iter {s['n_iter']}"
             print(msg)
+        eval_time += time.perf_counter() - t_eval
+
+    run_time = time.perf_counter() - t_start - eval_time
+    print(f"{optimization_method} run time: {run_time:.2f}s")
 
     final_imgs = render_views(range(N_cams))
 
@@ -179,6 +187,7 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
         "snapshot_cams": snapshot_cams,
         "params": {k: v.detach() for k, v in p.items()},
         "bg": bg,
+        "run_time": run_time,          # seconds: optimizer setup + N_iters steps, excluding record()/logging
     }
 
 def parse_args(argv=None):
