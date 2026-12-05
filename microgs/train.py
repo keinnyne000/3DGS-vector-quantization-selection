@@ -193,15 +193,15 @@ def parse_args(argv=None):
     p.add_argument("--sphere-pos-std", type=float, default=0.7,
                    help="std dev of sphere centers around the origin")
     p.add_argument("--log-every", type=int, default=100, help="print loss every N iters")
-    p.add_argument("--optimization_method", type=str, default="GD", help="Which method to use (ADAM, RMSProp, GD, Newton, LBFGS accepted)")
-    p.add_argument("--rms_weight_decay", type=float, default=0, help="L2 penalty weight decay for RMSProp")
-    p.add_argument("--rms_momentum", type=float, default=0, help="Momentum/memory for RMSProp")
-    p.add_argument("--newton_damping", type=float, default=1e-4, help="Initial Hessian damping (lambda) for Newton")
-    p.add_argument("--newton_max_ls", type=int, default=20, help="Max backtracking line-search steps for Newton")
-    p.add_argument("--lbfgs_lr", type=float, default=1.0, help="Step size for L-BFGS (1.0 is natural with strong_wolfe)")
-    p.add_argument("--lbfgs_max_iter", type=int, default=20, help="Max inner L-BFGS iterations per outer iter")
-    p.add_argument("--lbfgs_history", type=int, default=100, help="L-BFGS curvature history size")
-    p.add_argument("--lbfgs_line_search", choices=["strong_wolfe", "none"], default="strong_wolfe",
+    p.add_argument("--optimization-method", type=str, default="GD", help="Which method to use (ADAM, RMSProp, GD, Newton, LBFGS accepted)")
+    p.add_argument("--rms-weight-decay", type=float, default=0, help="L2 penalty weight decay for RMSProp")
+    p.add_argument("--rms-momentum", type=float, default=0, help="Momentum/memory for RMSProp")
+    p.add_argument("--newton-damping", type=float, default=1e-4, help="Initial Hessian damping (lambda) for Newton")
+    p.add_argument("--newton-max-ls", type=int, default=20, help="Max backtracking line-search steps for Newton")
+    p.add_argument("--lbfgs-lr", type=float, default=1.0, help="Step size for L-BFGS (1.0 is natural with strong_wolfe)")
+    p.add_argument("--lbfgs-max-iter", type=int, default=20, help="Max inner L-BFGS iterations per outer iter")
+    p.add_argument("--lbfgs-history", type=int, default=100, help="L-BFGS curvature history size")
+    p.add_argument("--lbfgs-line-search", choices=["strong_wolfe", "none"], default="strong_wolfe",
                    help="L-BFGS line search")
     p.add_argument("--loss-mode", dest="loss_mode", choices=["stochastic", "full"], default="stochastic",
                    help="stochastic: one random view per iter; full: mean loss over all views per iter")
