@@ -104,6 +104,9 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
         opt = torch.optim.Adam(p.values(), lr=lr, betas=(beta1, beta2))
     elif optimization_method == "RMSProp":
         opt = torch.optim.RMSprop(p.values(), lr=lr, weight_decay=rms_weight_decay, momentum=rms_momentum)
+    elif optimization_method == "GD":
+        # Plain gradient descent: theta <- theta - lr * g
+        opt = torch.optim.SGD(p.values(), lr=lr)
     elif optimization_method == "Newton":
         # Damped Newton's method (exact Hessian + Armijo line search)
         opt = newtons.Newton(p.values(), damping=newton_damping, max_ls=newton_max_ls)
@@ -171,7 +174,7 @@ def parse_args(argv=None):
     p.add_argument("--seed", type=int, default=42, help="RNG seed")
     p.add_argument("--iters", dest="N_iters", type=int, default=400, help="number of training iterations")
     p.add_argument("--cams", dest="N_cams", type=int, default=32, help="cameras on the ring")
-    p.add_argument("--lr", type=float, default=0.05, help="Adam learning rate")
+    p.add_argument("--lr", type=float, default=0.05, help="learning rate (Adam/RMSProp/GD)")
     p.add_argument("--beta1", type=float, default=0.9, help="Adam momentum; 0 = no momentum")
     p.add_argument("--beta2", type=float, default=0.999, help="Adam RMS-prop decay")
     p.add_argument("--height", dest="H", type=int, default=64, help="image height (px)")
@@ -190,7 +193,7 @@ def parse_args(argv=None):
     p.add_argument("--sphere-pos-std", type=float, default=0.7,
                    help="std dev of sphere centers around the origin")
     p.add_argument("--log-every", type=int, default=100, help="print loss every N iters")
-    p.add_argument("--optimization_method", type=str, default="ADAM", help="Which method to use (ADAM, RMSProp, Newton, LBFGS accepted)")
+    p.add_argument("--optimization_method", type=str, default="GD", help="Which method to use (ADAM, RMSProp, GD, Newton, LBFGS accepted)")
     p.add_argument("--rms_weight_decay", type=float, default=0, help="L2 penalty weight decay for RMSProp")
     p.add_argument("--rms_momentum", type=float, default=0, help="Momentum/memory for RMSProp")
     p.add_argument("--newton_damping", type=float, default=1e-4, help="Initial Hessian damping (lambda) for Newton")
