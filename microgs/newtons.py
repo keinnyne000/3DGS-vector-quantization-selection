@@ -42,6 +42,10 @@ class Newton(torch.optim.Optimizer):
         # Gradient (with graph, so we can differentiate it again)
         with torch.enable_grad():
             loss = closure()
+            if not loss.requires_grad:  # no gaussian visible: nothing to do
+                self.state["last"] = {"damping": group["damping"], "step": 0.0, "n_ls": 0,
+                                      "accepted": False, "new_loss": loss.detach()}
+                return loss.detach()
             grads = torch.autograd.grad(loss, params, create_graph=True)
             g = _flatten(grads)
             n = g.numel()
@@ -71,25 +75,85 @@ class Newton(torch.optim.Optimizer):
         if delta is None:  # fall back to steepest descent
             delta = -g
 
-        # Armijo backtracking line search
-        slope = torch.dot(g, delta)
-        x0 = _flatten([p.detach() for p in params]).clone()
-        t = 1.0
-        accepted = False
-        new_loss = loss
-        with torch.no_grad():
-            for _ in range(group["max_ls"]):
-                _unflatten_into(params, x0 + t * delta)
-                new_loss = closure()
-                if torch.isfinite(new_loss) and new_loss <= loss + group["armijo_c"] * t * slope:
-                    accepted = True
-                    break
-                t *= group["ls_shrink"]
-            if not accepted:
-                _unflatten_into(params, x0)
-                t = 0.0
-                new_loss = loss
+        t, n_ls, accepted, new_loss = _armijo(
+            params, closure, loss, g, delta, t0=1.0, c=group["armijo_c"],
+            rho=group["ls_shrink"], max_ls=group["max_ls"])
 
-        self.state["last"] = {"damping": lam, "step": t, "accepted": accepted,
+        self.state["last"] = {"damping": lam, "step": t, "n_ls": n_ls, "accepted": accepted,
+                              "new_loss": new_loss.detach()}
+        return loss
+
+
+def _armijo(params, closure, loss, g, delta, t0, c, rho, max_ls):
+    """Backtracking line search along delta from the current params.
+
+    Accepts the first t = t0 * rho^k with a finite loss satisfying
+    f(x + t*delta) <= f(x) + c * t * g.delta. Non-finite trial losses (e.g. exp
+    overflow in the covariance) count as rejections. If no t is accepted
+    within max_ls tries the params are restored and t = 0.
+    Returns (t, number of trial evaluations, accepted, new_loss).
+    """
+    slope = torch.dot(g, delta)
+    x0 = _flatten([p.detach() for p in params]).clone()
+    t = t0
+    n_ls = 0
+    with torch.no_grad():
+        for _ in range(max_ls):
+            n_ls += 1
+            _unflatten_into(params, x0 + t * delta)
+            new_loss = closure()
+            if torch.isfinite(new_loss) and new_loss <= loss + c * t * slope:
+                return t, n_ls, True, new_loss
+            t *= rho
+        _unflatten_into(params, x0)
+    return 0.0, n_ls, False, loss
+
+
+class ArmijoGD(torch.optim.Optimizer):
+    """Gradient descent with an Armijo backtracking line search.
+
+    Direction is -g; the step size is chosen per step by backtracking from
+    t0 = min(max_step, grow * t_prev), so the global step adapts (unlike plain
+    GD) but every coordinate shares it (unlike Adam).
+
+    step(closure): closure must return the loss as a differentiable function
+    of the params. It should NOT call backward() or zero_grad().
+    """
+
+    def __init__(self, params, t0=0.05, max_step=10.0, grow=2.0, armijo_c=1e-4,
+                 ls_shrink=0.5, max_ls=20):
+        if not 0 < armijo_c < 1:
+            raise ValueError("armijo_c must be in (0, 1)")
+        if not 0 < ls_shrink < 1:
+            raise ValueError("ls_shrink must be in (0, 1)")
+        defaults = dict(t0=t0, max_step=max_step, grow=grow, armijo_c=armijo_c,
+                        ls_shrink=ls_shrink, max_ls=max_ls)
+        super().__init__(params, defaults)
+        if len(self.param_groups) != 1:
+            raise ValueError("ArmijoGD supports a single parameter group")
+        self.state["last"] = {"step": t0, "n_ls": 0, "accepted": True}
+
+    def step(self, closure):
+        group = self.param_groups[0]
+        params = [p for p in group["params"] if p.requires_grad]
+
+        with torch.enable_grad():
+            loss = closure()
+            if not loss.requires_grad:  # no gaussian visible: nothing to do
+                return loss.detach()
+            grads = torch.autograd.grad(loss, params, allow_unused=True)
+        g = _flatten([torch.zeros_like(p) if r is None else r for r, p in zip(grads, params)])
+        loss = loss.detach()
+
+        # Warm start from the last accepted step; after a failed search restart from t0
+        prev = self.state["last"]
+        t_prev = prev["step"] if prev["accepted"] and prev["step"] > 0 else group["t0"]
+        t0 = min(group["max_step"], group["grow"] * t_prev)
+
+        t, n_ls, accepted, new_loss = _armijo(
+            params, closure, loss, g, -g, t0=t0, c=group["armijo_c"],
+            rho=group["ls_shrink"], max_ls=group["max_ls"])
+
+        self.state["last"] = {"step": t, "n_ls": n_ls, "accepted": accepted,
                               "new_loss": new_loss.detach()}
         return loss

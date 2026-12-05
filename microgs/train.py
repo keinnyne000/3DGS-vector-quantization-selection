@@ -19,7 +19,8 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
           lbfgs_lr=1.0, lbfgs_max_iter=20, lbfgs_history=100,
           lbfgs_line_search="strong_wolfe", floor=False, floor_y=None,
           random_bg=False, snapshot_steps=(), snapshot_cams=None,
-          eval_full_every=None):
+          eval_full_every=None, armijo_t0=None, armijo_max_step=10.0,
+          armijo_grow=2.0, armijo_c=1e-4, armijo_shrink=0.5, armijo_max_ls=20):
     # Returns a dict with the loss history, targets and renders (see end of function).
     # Step k = parameters after k optimizer steps: 0 is the init, N_iters the final fit.
     # snapshot_steps: steps in [0, N_iters] at which to render snapshot_cams (None = all)
@@ -110,6 +111,14 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
     elif optimization_method == "Newton":
         # Damped Newton's method (exact Hessian + Armijo line search)
         opt = newtons.Newton(p.values(), damping=newton_damping, max_ls=newton_max_ls)
+    elif optimization_method == "ArmijoGD":
+        # GD with Armijo backtracking: adaptive global step, shared by all coordinates
+        opt = newtons.ArmijoGD(p.values(), t0=lr if armijo_t0 is None else armijo_t0,
+                               max_step=armijo_max_step, grow=armijo_grow, armijo_c=armijo_c,
+                               ls_shrink=armijo_shrink, max_ls=armijo_max_ls)
+        if loss_mode == "stochastic":
+            # The line search only guarantees decrease on the sampled view
+            print("warning: Armijo guarantees decrease only on the sampled view; prefer --loss-mode full")
     elif optimization_method == "LBFGS":
         opt = torch.optim.LBFGS(p.values(), lr=lbfgs_lr, max_iter=lbfgs_max_iter,
                                 history_size=lbfgs_history,
@@ -123,8 +132,8 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
     for it in range(N_iters):
         closure = make_closure(next_views())
 
-        if optimization_method == "Newton":
-            # Newton's closure must not call backward()/zero_grad()
+        if optimization_method in ("Newton", "ArmijoGD"):
+            # Newton/ArmijoGD closures must not call backward()/zero_grad()
             loss = opt.step(closure)
         elif optimization_method == "LBFGS":
             # L-BFGS re-evaluates the closure several times per step; views stay fixed
@@ -138,8 +147,9 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
         else:
             opt.zero_grad()
             loss = closure()
-            loss.backward()
-            opt.step()
+            if loss.requires_grad:  # no graph if no gaussian is visible in the view(s)
+                loss.backward()
+                opt.step()
 
         losses.append(loss.item())
         record(it + 1)
@@ -149,6 +159,9 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
             if optimization_method == "Newton":
                 s = opt.state["last"]
                 msg += f"  damping {s['damping']:.1e}  step {s['step']:.3g}"
+            elif optimization_method == "ArmijoGD":
+                s = opt.state["last"]
+                msg += f"  step {s['step']:.3g}  ls_evals {s['n_ls']}"
             elif optimization_method == "LBFGS":
                 s = opt.state[opt._params[0]]
                 msg += f"  func_evals {s['func_evals']}  n_iter {s['n_iter']}"
@@ -193,11 +206,19 @@ def parse_args(argv=None):
     p.add_argument("--sphere-pos-std", type=float, default=0.7,
                    help="std dev of sphere centers around the origin")
     p.add_argument("--log-every", type=int, default=100, help="print loss every N iters")
-    p.add_argument("--optimization-method", type=str, default="GD", help="Which method to use (ADAM, RMSProp, GD, Newton, LBFGS accepted)")
+    p.add_argument("--optimization-method", type=str, default="GD", help="Which method to use (ADAM, RMSProp, GD, ArmijoGD, Newton, LBFGS accepted)")
     p.add_argument("--rms-weight-decay", type=float, default=0, help="L2 penalty weight decay for RMSProp")
     p.add_argument("--rms-momentum", type=float, default=0, help="Momentum/memory for RMSProp")
     p.add_argument("--newton-damping", type=float, default=1e-4, help="Initial Hessian damping (lambda) for Newton")
     p.add_argument("--newton-max-ls", type=int, default=20, help="Max backtracking line-search steps for Newton")
+    p.add_argument("--armijo-t0", type=float, default=None,
+                   help="ArmijoGD initial trial step (defaults to --lr)")
+    p.add_argument("--armijo-max-step", type=float, default=10.0, help="ArmijoGD cap on the trial step")
+    p.add_argument("--armijo-grow", type=float, default=2.0,
+                   help="ArmijoGD warm start: next trial step = grow * last accepted step")
+    p.add_argument("--armijo-c", type=float, default=1e-4, help="Armijo sufficient-decrease constant, in (0, 1)")
+    p.add_argument("--armijo-shrink", type=float, default=0.5, help="Armijo backtracking factor, in (0, 1)")
+    p.add_argument("--armijo-max-ls", type=int, default=20, help="Max backtracking steps for ArmijoGD")
     p.add_argument("--lbfgs-lr", type=float, default=1.0, help="Step size for L-BFGS (1.0 is natural with strong_wolfe)")
     p.add_argument("--lbfgs-max-iter", type=int, default=20, help="Max inner L-BFGS iterations per outer iter")
     p.add_argument("--lbfgs-history", type=int, default=100, help="L-BFGS curvature history size")
