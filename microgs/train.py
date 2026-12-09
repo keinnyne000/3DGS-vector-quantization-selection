@@ -17,8 +17,10 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
           rms_weight_decay=0, rms_momentum=0, N_spheres=3, sphere_seed=None,
           sphere_radius=0.5, sphere_radius_std=0.15, sphere_pos_std=0.7,
           newton_damping=1e-4, newton_max_ls=20, loss_mode="stochastic",
-          lbfgs_lr=1.0, lbfgs_max_iter=20, lbfgs_history=100,
-          lbfgs_line_search="strong_wolfe", floor=False, floor_y=None,
+          lbfgs_t0=None, lbfgs_history=10, lbfgs_c2=0.9,
+          cg_t0=None, cg_restart_every=None, cg_powell=0.2, cg_c2=0.1,
+          wolfe_c1=1e-4, wolfe_max_ls=25, wolfe_max_step=1e3,
+          floor=False, floor_y=None,
           random_bg=False, snapshot_steps=(), snapshot_cams=None,
           eval_full_every=None, armijo_t0=None, armijo_max_step=10.0,
           armijo_grow=2.0, armijo_c=1e-4, armijo_shrink=0.5, armijo_max_ls=20):
@@ -122,31 +124,29 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
         if loss_mode == "stochastic":
             # The line search only guarantees decrease on the sampled view
             print("warning: Armijo guarantees decrease only on the sampled view; prefer --loss-mode full")
+    elif optimization_method == "FRCG":
+        # Fletcher-Reeves nonlinear CG with restarts, strong-Wolfe line search (c2 < 1/2)
+        opt = newtons.FletcherReeves(p.values(), t0=lr if cg_t0 is None else cg_t0,
+                                     restart_every=cg_restart_every, powell=cg_powell,
+                                     c1=wolfe_c1, c2=cg_c2, max_ls=wolfe_max_ls,
+                                     max_step=wolfe_max_step)
     elif optimization_method == "LBFGS":
-        opt = torch.optim.LBFGS(p.values(), lr=lbfgs_lr, max_iter=lbfgs_max_iter,
-                                history_size=lbfgs_history,
-                                line_search_fn=None if lbfgs_line_search == "none" else lbfgs_line_search)
-        if loss_mode == "stochastic":
-            # Curvature history persists across steps, so changing views mixes objectives
-            print("warning: L-BFGS assumes a fixed objective; prefer --loss-mode full")
+        # Two-loop L-BFGS, one iteration per step, strong-Wolfe line search
+        opt = newtons.LBFGS(p.values(), t0=lr if lbfgs_t0 is None else lbfgs_t0,
+                            history=lbfgs_history, c1=wolfe_c1, c2=lbfgs_c2,
+                            max_ls=wolfe_max_ls, max_step=wolfe_max_step)
     else:
         raise ValueError(f"unknown optimization_method: {optimization_method!r}")
+    if optimization_method in ("FRCG", "LBFGS") and loss_mode == "stochastic":
+        # Direction/curvature history persists across steps, so changing views mixes objectives
+        print(f"warning: {optimization_method} assumes a fixed objective; prefer --loss-mode full")
 
     for it in range(N_iters):
         closure = make_closure(next_views())
 
-        if optimization_method in ("Newton", "ArmijoGD"):
-            # Newton/ArmijoGD closures must not call backward()/zero_grad()
+        if optimization_method in ("Newton", "ArmijoGD", "FRCG", "LBFGS"):
+            # Line-search closures must not call backward()/zero_grad()
             loss = opt.step(closure)
-        elif optimization_method == "LBFGS":
-            # L-BFGS re-evaluates the closure several times per step; views stay fixed
-            def lbfgs_closure():
-                opt.zero_grad()
-                l = closure()
-                if l.requires_grad:  # no graph if no gaussian is visible in the view(s)
-                    l.backward()
-                return l
-            loss = opt.step(lbfgs_closure)  # loss at the start of the step
         else:
             opt.zero_grad()
             loss = closure()
@@ -166,9 +166,13 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
             elif optimization_method == "ArmijoGD":
                 s = opt.state["last"]
                 msg += f"  step {s['step']:.3g}  ls_evals {s['n_ls']}"
+            elif optimization_method == "FRCG":
+                s = opt.state["last"]
+                msg += (f"  step {s['step']:.3g}  ls_evals {s['n_ls']}  beta {s['beta']:.3g}"
+                        f"  restarts {opt.state['n_restarts']}")
             elif optimization_method == "LBFGS":
-                s = opt.state[opt._params[0]]
-                msg += f"  func_evals {s['func_evals']}  n_iter {s['n_iter']}"
+                s = opt.state["last"]
+                msg += f"  step {s['step']:.3g}  ls_evals {s['n_ls']}  pairs {s['n_pairs']}"
             print(msg)
         eval_time += time.perf_counter() - t_eval
 
@@ -215,7 +219,7 @@ def parse_args(argv=None):
     p.add_argument("--sphere-pos-std", type=float, default=0.7,
                    help="std dev of sphere centers around the origin")
     p.add_argument("--log-every", type=int, default=100, help="print loss every N iters")
-    p.add_argument("--optimization-method", type=str, default="GD", help="Which method to use (ADAM, RMSProp, GD, ArmijoGD, Newton, LBFGS accepted)")
+    p.add_argument("--optimization-method", type=str, default="GD", help="Which method to use (ADAM, RMSProp, GD, ArmijoGD, Newton, FRCG, LBFGS accepted)")
     p.add_argument("--rms-weight-decay", type=float, default=0, help="L2 penalty weight decay for RMSProp")
     p.add_argument("--rms-momentum", type=float, default=0, help="Momentum/memory for RMSProp")
     p.add_argument("--newton-damping", type=float, default=1e-4, help="Initial Hessian damping (lambda) for Newton")
@@ -228,11 +232,21 @@ def parse_args(argv=None):
     p.add_argument("--armijo-c", type=float, default=1e-4, help="Armijo sufficient-decrease constant, in (0, 1)")
     p.add_argument("--armijo-shrink", type=float, default=0.5, help="Armijo backtracking factor, in (0, 1)")
     p.add_argument("--armijo-max-ls", type=int, default=20, help="Max backtracking steps for ArmijoGD")
-    p.add_argument("--lbfgs-lr", type=float, default=1.0, help="Step size for L-BFGS (1.0 is natural with strong_wolfe)")
-    p.add_argument("--lbfgs-max-iter", type=int, default=20, help="Max inner L-BFGS iterations per outer iter")
-    p.add_argument("--lbfgs-history", type=int, default=100, help="L-BFGS curvature history size")
-    p.add_argument("--lbfgs-line-search", choices=["strong_wolfe", "none"], default="strong_wolfe",
-                   help="L-BFGS line search")
+    p.add_argument("--lbfgs-t0", type=float, default=None,
+                   help="L-BFGS trial step while the history is empty (defaults to --lr); otherwise 1")
+    p.add_argument("--lbfgs-history", type=int, default=10, help="L-BFGS curvature history size (m)")
+    p.add_argument("--lbfgs-c2", type=float, default=0.9, help="L-BFGS strong-Wolfe curvature constant")
+    p.add_argument("--cg-t0", type=float, default=None,
+                   help="FR-CG trial step after a restart (defaults to --lr)")
+    p.add_argument("--cg-restart-every", type=int, default=None,
+                   help="FR-CG periodic restart interval (default: number of params)")
+    p.add_argument("--cg-powell", type=float, default=0.2,
+                   help="FR-CG Powell restart threshold |g.g_prev| >= nu |g|^2 (negative disables)")
+    p.add_argument("--cg-c2", type=float, default=0.1,
+                   help="FR-CG strong-Wolfe curvature constant (< 0.5 for guaranteed descent)")
+    p.add_argument("--wolfe-c1", type=float, default=1e-4, help="Strong-Wolfe sufficient-decrease constant")
+    p.add_argument("--wolfe-max-ls", type=int, default=25, help="Max strong-Wolfe trial evaluations per step")
+    p.add_argument("--wolfe-max-step", type=float, default=1e3, help="Cap on the strong-Wolfe step size")
     p.add_argument("--loss-mode", dest="loss_mode", choices=["stochastic", "full"], default="stochastic",
                    help="stochastic: one random view per iter; full: mean loss over all views per iter")
     p.add_argument("--floor", action="store_true",
@@ -246,4 +260,7 @@ def parse_args(argv=None):
     return p.parse_args(argv)
 
 if __name__ == "__main__":
-    utils.export_results(train(**vars(parse_args())))
+    args = vars(parse_args())
+    if args["cg_powell"] is not None and args["cg_powell"] < 0:
+        args["cg_powell"] = None
+    utils.export_results(train(**args))
