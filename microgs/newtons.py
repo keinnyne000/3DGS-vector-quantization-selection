@@ -14,6 +14,28 @@ def _unflatten_into(params, vec):
         offset += n
 
 
+def hessian(params, closure):
+    """Loss, flat gradient and dense symmetrized Hessian of closure() w.r.t. params,
+    one backward pass per Hessian row. Returns (loss, g, H), all detached; g and H
+    are None when the loss has no graph (no gaussian visible)."""
+    with torch.enable_grad():
+        loss = closure()
+        if not loss.requires_grad:
+            return loss.detach(), None, None
+        grads = torch.autograd.grad(loss, params, create_graph=True, allow_unused=True)
+        g = _flatten([torch.zeros_like(p) if r is None else r for r, p in zip(grads, params)])
+        rows = []
+        for i in range(g.numel()):
+            if not g[i].requires_grad:  # param unused in the loss: zero row
+                rows.append(torch.zeros_like(g))
+                continue
+            row = torch.autograd.grad(g[i], params, retain_graph=True, allow_unused=True)
+            rows.append(_flatten([torch.zeros_like(p) if r is None else r
+                                  for r, p in zip(row, params)]))
+        H = torch.stack(rows).detach()
+    return loss.detach(), g.detach(), 0.5 * (H + H.T)
+
+
 class Newton(torch.optim.Optimizer):
     """Damped Newton's method with an exact (dense) Hessian and Armijo
     backtracking line search.
@@ -40,28 +62,12 @@ class Newton(torch.optim.Optimizer):
         group = self.param_groups[0]
         params = [p for p in group["params"] if p.requires_grad]
 
-        # Gradient (with graph, so we can differentiate it again)
-        with torch.enable_grad():
-            loss = closure()
-            if not loss.requires_grad:  # no gaussian visible: nothing to do
-                self.state["last"] = {"damping": group["damping"], "step": 0.0, "n_ls": 0,
-                                      "accepted": False, "new_loss": loss.detach()}
-                return loss.detach()
-            grads = torch.autograd.grad(loss, params, create_graph=True)
-            g = _flatten(grads)
-            n = g.numel()
-
-            # Dense Hessian, one row per backward pass
-            rows = []
-            for i in range(n):
-                row = torch.autograd.grad(g[i], params, retain_graph=True, allow_unused=True)
-                row = [torch.zeros_like(p) if r is None else r for r, p in zip(row, params)]
-                rows.append(_flatten(row))
-            Hm = torch.stack(rows)
-
-        g = g.detach()
-        Hm = 0.5 * (Hm.detach() + Hm.detach().T)
-        loss = loss.detach()
+        loss, g, Hm = hessian(params, closure)
+        if Hm is None:  # no gaussian visible: nothing to do
+            self.state["last"] = {"damping": group["damping"], "step": 0.0, "n_ls": 0,
+                                  "accepted": False, "new_loss": loss}
+            return loss
+        n = g.numel()
 
         # Damping: grow lambda until H + lambda*I is positive definite
         eye = torch.eye(n, dtype=Hm.dtype, device=Hm.device)

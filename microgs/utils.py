@@ -54,6 +54,30 @@ def _psnr(mse):
     return float("inf") if mse <= 0 else 10.0 * np.log10(1.0 / mse)
 
 
+def conditioning(eigs, tau_rel=1e-8, tau_abs=None):
+    """Summarize one Hessian spectrum.
+
+    Eigenvalues with |lambda| <= tau count as zero, where
+    tau = max(tau_rel * max|lambda|, tau_abs or 0). The relative part follows the
+    loss scale (the Hessian shrinks with the MSE), so it marks the flat directions
+    (culled / clamped / gauge) without hiding small curvature later in a run.
+    kappa = lambda_max / lambda_min+, lambda_min+ = smallest eigenvalue > tau;
+    nan if no eigenvalue is > tau. Note kappa <= 1 / tau_rel when tau_abs is unset.
+    """
+    e = np.asarray(eigs.detach().cpu() if hasattr(eigs, "detach") else eigs, dtype=np.float64)
+    nan = float("nan")
+    if e.size == 0 or not np.all(np.isfinite(e)):
+        return dict(kappa=nan, n_pos=0, n_neg=0, n_zero=int(e.size), lam_max=nan,
+                    lam_min_pos=nan, tau=nan)
+    tau = max(tau_rel * float(np.abs(e).max()), tau_abs or 0.0)
+    pos, neg = e[e > tau], e[e < -tau]
+    lam_max = float(pos.max()) if pos.size else nan
+    lam_min_pos = float(pos.min()) if pos.size else nan
+    return dict(kappa=lam_max / lam_min_pos, n_pos=int(pos.size), n_neg=int(neg.size),
+                n_zero=int(e.size - pos.size - neg.size), lam_max=lam_max,
+                lam_min_pos=lam_min_pos, tau=tau)
+
+
 def export_results(result, out_dir="results",
                    scale=4, cams_per_row=8, gap=4, gif_ms=120):
     """
@@ -67,6 +91,7 @@ def export_results(result, out_dir="results",
       turntable.gif   animation over the cameras, initial | final | target side by side
       metrics.txt     per-camera MSE and PSNR before and after fitting
       losses.txt      optimizer loss per step, then full-view losses if recorded
+      spectrum.txt    Hessian conditioning per probe (only if result["spectra"])
 
     Images may be torch tensors or arrays, shaped (H, W, 3) or (3, H, W), values in [0, 1].
     """
@@ -146,9 +171,23 @@ def export_results(result, out_dir="results",
             f.write("\n# step full_loss (mean over all views, after `step` optimizer steps)\n")
             f.writelines(f"{k} {v:.6e}\n" for k, v in sorted(result["full_losses"].items()))
 
+    paths = {}
+    if result.get("spectra"):
+        spectrum_path = os.path.join(out_dir, "spectrum.txt")
+        with open(spectrum_path, "w") as f:
+            f.write("# full-loss Hessian; zero = |lambda| <= tau = 1e-8 max|lambda| (see conditioning())\n")
+            f.write(f"# {'step':>6} {'kappa+':>10} {'n_pos':>5} {'n_neg':>5} {'n_zero':>6} "
+                    f"{'lam_max':>10} {'lam_min+':>10} {'lam_min':>10}\n")
+            for k, e in sorted(result["spectra"].items()):
+                c = conditioning(e)
+                f.write(f"{k:>8} {c['kappa']:>10.3e} {c['n_pos']:>5} {c['n_neg']:>5} "
+                        f"{c['n_zero']:>6} {c['lam_max']:>10.3e} {c['lam_min_pos']:>10.3e} "
+                        f"{float(e.min()):>10.3e}\n")
+        paths["spectrum"] = spectrum_path
+
     print(f"Uncompressed baseline PSNR for image 1: {_psnr(mse_f_all[0]):.2f} dB")
     print(summary)
-    print(f"saved {grid_path}, {gif_path}, {metrics_path}, {losses_path}")
+    print(f"saved {', '.join([grid_path, gif_path, metrics_path, losses_path, *paths.values()])}")
     return {"comparison": grid_path, "gif": gif_path, "metrics": metrics_path,
-            "losses": losses_path,
+            "losses": losses_path, **paths,
             "mse_initial": mse_i_all, "mse_final": mse_f_all}

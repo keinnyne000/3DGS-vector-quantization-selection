@@ -23,11 +23,14 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
           floor=False, floor_y=None,
           random_bg=False, snapshot_steps=(), snapshot_cams=None,
           eval_full_every=None, armijo_t0=None, armijo_max_step=10.0,
-          armijo_grow=2.0, armijo_c=1e-4, armijo_shrink=0.5, armijo_max_ls=20):
+          armijo_grow=2.0, armijo_c=1e-4, armijo_shrink=0.5, armijo_max_ls=20,
+          hessian_every=None, hessian_max_params=2000):
     # Returns a dict with the loss history, targets and renders (see end of function).
     # Step k = parameters after k optimizer steps: 0 is the init, N_iters the final fit.
     # snapshot_steps: steps in [0, N_iters] at which to render snapshot_cams (None = all)
     # eval_full_every: if set, record the mean loss over all views every k steps (+ last)
+    # hessian_every: if set, record the eigenvalues of the full-loss Hessian every k steps
+    #   (+ last); costs one backward pass per parameter, skipped above hessian_max_params
     # beta1: momentum (v <- v * b1 + (1-b1) * g); b1=0 is no momentum
     # beta2: RMS prop scaling
     torch.manual_seed(seed)
@@ -80,12 +83,28 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
         with torch.no_grad():
             return (sum(view_loss(i) for i in range(N_cams)) / N_cams).item()
 
-    losses, full_losses, snapshots = [], {}, {}
+    n_params = sum(v.numel() for v in p.values())
+    if hessian_every and n_params > hessian_max_params:
+        print(f"warning: {n_params} params > hessian_max_params={hessian_max_params}; "
+              "skipping Hessian spectra")
+        hessian_every = None
+
+    def spectrum():
+        # Full objective (all views), whatever loss_mode the optimizer uses
+        _, _, Hm = newtons.hessian(list(p.values()),
+                                   lambda: sum(view_loss(i) for i in range(N_cams)) / N_cams)
+        if Hm is None:
+            return torch.full((n_params,), float("nan"))
+        return torch.linalg.eigvalsh(Hm)
+
+    losses, full_losses, snapshots, spectra = [], {}, {}, {}
     def record(step):
         if step in snapshot_steps:
             snapshots[step] = render_views(snapshot_cams)
         if eval_full_every and (step % eval_full_every == 0 or step == N_iters):
             full_losses[step] = full_loss()
+        if hessian_every and (step % hessian_every == 0 or step == N_iters):
+            spectra[step] = spectrum()
 
     initial_imgs = render_views(range(N_cams))
     record(0)
@@ -192,6 +211,7 @@ def train(seed=42, beta1=0.9, beta2=0.999, N_iters=400, N_cams=32,
         "params": {k: v.detach() for k, v in p.items()},
         "bg": bg,
         "run_time": run_time,          # seconds: optimizer setup + N_iters steps, excluding record()/logging
+        "spectra": spectra,            # {step: full-loss Hessian eigenvalues, ascending}
     }
 
 def parse_args(argv=None):
@@ -257,6 +277,11 @@ def parse_args(argv=None):
                    help="random background color from the sphere palette (default white)")
     p.add_argument("--eval-full-every", dest="eval_full_every", type=int, default=None,
                    help="record the mean loss over all views every N iters (saved to losses.txt)")
+    p.add_argument("--hessian-every", dest="hessian_every", type=int, default=None,
+                   help="record the full-loss Hessian spectrum every N iters (saved to spectrum.txt); "
+                        "costs one backward pass per parameter per probe")
+    p.add_argument("--hessian-max-params", dest="hessian_max_params", type=int, default=2000,
+                   help="skip Hessian spectra above this many parameters")
     return p.parse_args(argv)
 
 if __name__ == "__main__":
